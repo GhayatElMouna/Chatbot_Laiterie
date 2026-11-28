@@ -1,0 +1,72 @@
+# Description de la laiterie virtuelle
+# valeur = valeur normale | bruit = variation aléatoire | min/max = plage normale
+
+usine: Laiterie virtuelle
+
+equipements:
+  PAST01:
+    description: Pasteurisateur HTST
+    capteurs:
+      TT_sortie:    {unite: "°C",  valeur: 72.8,  bruit: 0.2,  min: 72.0,  max: 74.0}
+      Debit:        {unite: "L/h", valeur: 12000, bruit: 150,  min: 10000, max: 14000}
+      FDV_position: {valeur: "forward"}
+
+  P01:
+    description: Pompe lait cru
+    capteurs:
+      Etat:      {valeur: "marche"}
+      Vibration: {unite: "mm/s", valeur: 1.5,  bruit: 0.1, min: 0.0,  max: 2.8}
+      Courant:   {unite: "A",    valeur: 12.0, bruit: 0.3, min: 10.0, max: 14.0}
+
+  P02:
+    description: Pompe lait pasteurisé
+    capteurs:
+      Etat:      {valeur: "marche"}
+      Vibration: {unite: "mm/s", valeur: 1.4,  bruit: 0.1, min: 0.0,  max: 2.8}
+      Courant:   {unite: "A",    valeur: 11.5, bruit: 0.3, min: 10.0, max: 14.0}
+
+  P03:
+    description: Pompe CIP
+    capteurs:
+      Etat:      {valeur: "arret"}
+      Vibration: {unite: "mm/s", valeur: 0.0,  bruit: 0.0, min: 0.0,  max: 2.8}
+      Courant:   {unite: "A",    valeur: 0.0,  bruit: 0.0, min: 0.0,  max: 14.0}
+
+  V10:
+    description: Vanne entrée pasteurisateur
+    capteurs:
+      Consigne: {valeur: "ouverte"}
+      Position: {valeur: "ouverte"}
+
+  V11:
+    description: Vanne sortie cuve T01
+    capteurs:
+      Consigne: {valeur: "ouverte"}
+      Position: {valeur: "ouverte"}
+
+  V12:
+    description: Vanne vers conditionnement
+    capteurs:
+      Consigne: {valeur: "ouverte"}
+      Position: {valeur: "ouverte"}
+
+  T01:
+    description: Cuve lait cru
+    capteurs:
+      Temperature: {unite: "°C", valeur: 4.0,  bruit: 0.1, min: 2.0,  max: 6.0}
+      Niveau:      {unite: "%",  valeur: 65.0, bruit: 0.5, min: 10.0, max: 95.0}
+      Agitateur:   {valeur: "marche"}
+
+  T02:
+    description: Cuve lait pasteurisé
+    capteurs:
+      Temperature: {unite: "°C", valeur: 4.5,  bruit: 0.1, min: 2.0,  max: 6.0}
+      Niveau:      {unite: "%",  valeur: 40.0, bruit: 0.5, min: 10.0, max: 95.0}
+      Agitateur:   {valeur: "marche"}
+
+  CIP01:
+    description: Station de nettoyage en place
+    capteurs:
+      Phase:        {valeur: "attente"}
+      Temperature:  {unite: "°C",    valeur: 20.0, bruit: 0.3, min: 10.0, max: 95.0}
+      Conductivite: {unite: "mS/cm", valeur: 0.5,  bruit: 0.05, min: 0.0, max: 200.0}
