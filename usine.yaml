@@ -29,8 +29,8 @@ equipements:
     description: Pompe CIP
     capteurs:
       Etat:      {valeur: "arret"}
-      Vibration: {unite: "mm/s", valeur: 0.0,  bruit: 0.0, min: 0.0,  max: 2.8}
-      Courant:   {unite: "A",    valeur: 0.0,  bruit: 0.0, min: 0.0,  max: 14.0}
+      Vibration: {unite: "mm/s", valeur: 0.0,  bruit: 0.1, min: 0.0,  max: 2.8}
+      Courant:   {unite: "A",    valeur: 0.0,  bruit: 0.3, min: 0.0,  max: 14.0}
 
   V10:
     description: Vanne entrée pasteurisateur
