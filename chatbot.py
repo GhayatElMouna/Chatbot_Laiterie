@@ -2,8 +2,8 @@
 Chatbot de la laiterie virtuelle (Ollama + Qwen3, 100 % local).
 
 Le modèle ne connaît PAS l'état de l'usine. Pour répondre, il appelle des
-"outils" (des fonctions Python) qui interrogent l'API FastAPI et les procédures
-de l'usine (RAG). Il reformule ensuite les vraies valeurs en français.
+"outils" (des fonctions Python) qui interrogent l'API FastAPI. Il reformule
+ensuite les vraies valeurs en français.
 
 Prérequis (3 terminaux) :
     1) python serveur_laiterie.py
@@ -108,15 +108,33 @@ def chercher_procedure(question: str) -> str:
     )
 
 
+def historique(equipement: str, capteur: str, minutes: int = 15) -> str:
+    """
+    Donne l'évolution PASSÉE d'un capteur : tendance, minimum, maximum, et depuis quand
+    la valeur est hors de sa plage normale. À utiliser pour "depuis quand ?",
+    "ça monte ?", "évolution", "tendance", "ces dernières minutes".
+
+    Args:
+        equipement: identifiant de l'équipement, par exemple PAST01, P01, V12, T01, CIP01
+        capteur: nom du capteur, par exemple TT_sortie, Debit, Vibration, Courant, Temperature, Position, Phase
+        minutes: durée à analyser, en minutes (15 par défaut)
+
+    Returns:
+        Le résumé de l'historique au format JSON
+    """
+    return _appeler_api(f"/historique/{equipement}/{capteur}?minutes={int(minutes)}")
+
+
 OUTILS = {"etat_usine": etat_usine, "etat_equipement": etat_equipement,
-          "chercher_procedure": chercher_procedure}
+          "chercher_procedure": chercher_procedure, "historique": historique}
 
 
 # ---------------------------------------------------------------------------
 # 2) Les CONSIGNES données au modèle (le "prompt système")
 # ---------------------------------------------------------------------------
 liste_equipements = "\n".join(
-    f"- {nom} : {infos['description']}" for nom, infos in CONFIG["equipements"].items()
+    f"- {nom} : {infos['description']} (capteurs : {', '.join(infos['capteurs'])})"
+    for nom, infos in CONFIG["equipements"].items()
 )
 
 CONSIGNES = f"""Tu es l'assistant de supervision d'une usine laitière.
@@ -143,7 +161,10 @@ Règles OBLIGATOIRES :
    Si la question porte sur un problème en cours, consulte l'état de l'équipement : le
    résultat contient aussi les procédures liées à ses alarmes (champ "procedures").
    Ne cite JAMAIS une source qui n'apparaît pas dans un résultat d'outil.
-8. Tu réponds UNIQUEMENT aux questions sur cette usine et ses procédures. Pour toute autre
+8. Pour une question sur le PASSÉ (depuis quand, tendance, évolution, "ça monte ?"),
+   appelle l'outil historique. Donne la tendance, le minimum, le maximum et, si la valeur
+   est anormale, depuis quand (champ "hors_plage_depuis").
+9. Tu réponds UNIQUEMENT aux questions sur cette usine et ses procédures. Pour toute autre
    question (culture générale, code, recettes, météo, conseils...), même si tu connais
    la réponse, réponds exactement : "{MESSAGE_HORS_SUJET}"
 """

@@ -15,6 +15,7 @@ import yaml
 from asyncua import Client
 from fastapi import FastAPI, HTTPException
 
+import historien
 from regles import evaluer, statut_equipement
 
 URL_OPCUA = "opc.tcp://localhost:4840/laiterie/"
@@ -32,7 +33,23 @@ cache = {
     "erreur": None,
     "phase_cip": None,
     "debut_phase_cip": 0.0,
+    "historien": "pas encore démarré",
+    "prochain_essai_historien": 0.0,
 }
+
+
+async def enregistrer_historique():
+    """Envoie l'instantané courant à InfluxDB. Une panne d'InfluxDB ne bloque jamais l'API."""
+    if time.time() < cache["prochain_essai_historien"]:
+        return   # InfluxDB a échoué récemment : on attend avant de réessayer
+    try:
+        alarmes = evaluer(CONFIG, cache["mesures"], time.time() - cache["debut_phase_cip"])
+        statuts = {nom: statut_equipement(nom, alarmes) for nom in CONFIG["equipements"]}
+        await asyncio.to_thread(historien.ecrire, CONFIG, cache["mesures"], alarmes, statuts)
+        cache["historien"] = "ok"
+    except Exception as e:
+        cache["historien"] = f"InfluxDB indisponible ({type(e).__name__}). Lancer 'docker compose up -d'."
+        cache["prochain_essai_historien"] = time.time() + 30
 
 
 async def collecter():
@@ -60,6 +77,8 @@ async def collecter():
                     if phase != cache["phase_cip"]:
                         cache["phase_cip"] = phase
                         cache["debut_phase_cip"] = time.time()
+
+                    await enregistrer_historique()
 
                     await asyncio.sleep(1)
         except asyncio.CancelledError:
@@ -104,7 +123,7 @@ def decrire_equipement(nom, mesures, alarmes):
 
 @app.get("/")
 def accueil():
-    return {"usine": CONFIG["usine"], "documentation": "/docs"}
+    return {"usine": CONFIG["usine"], "documentation": "/docs", "historien": cache["historien"]}
 
 
 @app.get("/etat")
@@ -142,3 +161,24 @@ def un_equipement(nom: str):
 def liste_alarmes():
     _, alarmes = donnees_fraiches()
     return alarmes
+
+
+@app.get("/historique/{nom}/{capteur}")
+def historique_capteur(nom: str, capteur: str, minutes: int = 15):
+    """Évolution d'un capteur sur les dernières minutes : tendance, min/max, depuis quand hors plage."""
+    nom = nom.upper()
+    if nom not in CONFIG["equipements"]:
+        raise HTTPException(status_code=404, detail=f"Équipement inconnu : {nom}.")
+    capteurs = CONFIG["equipements"][nom]["capteurs"]
+    # Tolère la casse : "temperature" -> "Temperature"
+    capteur = next((c for c in capteurs if c.lower() == capteur.lower()), capteur)
+    if capteur not in capteurs:
+        raise HTTPException(status_code=404, detail=f"Capteur inconnu pour {nom}. "
+                            f"Capteurs : {', '.join(capteurs)}")
+    minutes = max(1, min(minutes, 24 * 60))
+    try:
+        resume = historien.historique(nom, capteur, capteurs[capteur], minutes)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Historique indisponible ({type(e).__name__}). "
+                            "InfluxDB est-il lancé ? (docker compose up -d)")
+    return {"equipement": nom, "capteur": capteur, "minutes": minutes, **resume}

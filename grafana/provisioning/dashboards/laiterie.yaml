@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: laiterie
+    folder: Laiterie
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
