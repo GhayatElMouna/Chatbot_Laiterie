@@ -18,6 +18,7 @@ flowchart LR
     A -->|chaque seconde| H["Historique<br/>InfluxDB"]
     H --> G["Tableaux de bord<br/>Grafana"]
     H -->|tendances| C
+    M["Modèle statistique<br/>(maintenance prédictive)"] -->|alerte précoce| A
 ```
 
 | Couche | Rôle |
@@ -27,6 +28,7 @@ flowchart LR
 | **API** | État de l'usine et alarmes en JSON ; refuse de répondre avec des données périmées |
 | **Chatbot** | Comprend la question, **appelle l'API comme un outil**, puis reformule la réponse |
 | **Procédures (RAG)** | Fiches de dépannage, procédures CIP et pasteurisation, consignes HACCP, recherchées par similarité sémantique et citées avec leur source |
+| **Modèle statistique** | Apprend le fonctionnement normal de la pompe P01 et signale une dérive avant que les seuils de sécurité soient atteints |
 | **Historique** | Mesures enregistrées chaque seconde dans InfluxDB ; tendances et « depuis quand ? » pour le chatbot |
 | **Tableaux de bord** | Grafana : courbes avec seuils, statut des équipements dans le temps, compteurs d'alarmes |
 | **Interface web** | Chat et tableau d'état en direct |
@@ -39,6 +41,7 @@ Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent
 
 - **Fiabilité** : chaque réponse s'appuie sur une lecture de l'usine. L'interface indique les données consultées.
 - **Réponses actionnables** : quand un équipement est en défaut, l'assistant joint automatiquement la procédure correspondante et cite son fichier source. Une source qui ne provient pas des documents est supprimée de la réponse.
+- **Maintenance prédictive** : un modèle statistique (T² de Hotelling) détecte l'usure progressive d'une pompe alors que toutes les mesures restent sous leurs seuils réglementaires. Méthode validée au préalable sur des données réelles de pompes et de vannes (voir [Détection d'anomalies](#détection-danomalies-machine-learning)).
 - **Mémoire de l'usine** : l'assistant répond aux questions sur le passé (« depuis quand la pompe vibre-t-elle trop ? », « le débit baisse-t-il ? ») à partir de l'historique enregistré.
 - **Diagnostic explicable** : les alarmes viennent de seuils issus de références industrielles et réglementaires (voir [Sources de données](#sources-de-données)).
 - **Sécurité** : l'assistant est en **lecture seule**. Il ne commande jamais un équipement ; toute action reste réservée à un opérateur habilité, comme l'exige la démarche HACCP.
@@ -59,6 +62,7 @@ Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent
 | API | **FastAPI** + Uvicorn | Exposition de l'état de l'usine et des alarmes en JSON, documentation interactive automatique |
 | Modèle de langage | **Ollama** + **Qwen3 8B** | Modèle exécuté en local, avec appel d'outils (*tool calling*) pour interroger l'API |
 | Recherche documentaire (RAG) | **Qwen3-Embedding 0.6B** + NumPy | Indexation des procédures et recherche par similarité cosinus |
+| Détection d'anomalies | **NumPy**, **scikit-learn**, **pandas**, **Matplotlib** | T² de Hotelling et Isolation Forest, évaluation sur le jeu SKAB, figures |
 | Historique | **InfluxDB 2** | Base de séries temporelles : une mesure par capteur et par seconde, conservée 7 jours |
 | Tableaux de bord | **Grafana** | Supervision visuelle : seuils, statuts, compteurs d'alarmes (tableau de bord provisionné automatiquement) |
 | Conteneurs | **Docker Compose** | Lancement d'InfluxDB et de Grafana en une commande |
@@ -98,6 +102,45 @@ Pour la validation de la détection d'anomalies sur des données réelles de pom
 
 ---
 
+## Détection d'anomalies (machine learning)
+
+Les règles métier utilisent des seuils génériques, identiques pour toutes les machines (par exemple 2,8 mm/s pour la vibration). Le modèle statistique apprend au contraire le **comportement normal propre à chaque équipement**, et signale un écart avant que ces seuils soient atteints.
+
+### Méthode
+
+- **T² de Hotelling** (distance de Mahalanobis) : mesure, à chaque seconde, l'écart entre l'état courant et le fonctionnement normal appris, en tenant compte des corrélations entre capteurs (vibration, courant, débit).
+- Le seuil d'alerte est fixé au 99,5ᵉ centile du score en fonctionnement normal, avec une marge. Le score est lissé par une médiane glissante pour ignorer les pics isolés.
+
+### Validation sur données réelles : SKAB
+
+Avant d'être utilisée dans l'usine, la méthode a été évaluée sur le jeu public **SKAB** (*Skoltech Anomaly Benchmark*) : un banc d'essai réel pompe et vannes, 8 capteurs, 34 expériences de défaillance (fermeture de vanne, cavitation, balourd, fuites), soit 37 401 mesures.
+
+| Méthode | F1 | MCC | Précision | Rappel |
+|---|---|---|---|---|
+| **T² de Hotelling** | **0,763** | **0,431** | 0,687 | 0,859 |
+| Isolation Forest | 0,710 | 0,364 | 0,700 | 0,720 |
+| Référence « toujours anomalie » | 0,698 | 0 | 0,537 | 1 |
+
+- **34 défaillances détectées sur 34**, avec un délai médian de 5 à 39 s selon le type de défaut.
+- Les anomalies représentent plus de la moitié des données SKAB. Le **MCC** est donc retenu comme indicateur principal : il vaut 0 pour un détecteur naïf, contre 0,43 pour la méthode retenue.
+- **Limite** : le taux de fausses alarmes reste élevé sur SKAB (40 à 56 % des périodes étiquetées normales). Le score augmente souvent **avant** le début officiel de l'anomalie et ne redescend qu'après le retour complet du banc à son état initial.
+
+![Exemple SKAB : fermeture de vanne détectée par le score T²](ml/resultats/skab_exemple_vanne.png)
+
+### Application en direct : pompe P01
+
+Le détecteur apprend le fonctionnement normal de P01 au démarrage de l'API, puis surveille la vibration et le courant de la pompe ainsi que le débit envoyé au pasteurisateur. Sur une **usure progressive simulée** :
+
+| Indicateur | Résultat |
+|---|---|
+| Fausses alarmes sur 30 min de fonctionnement normal | 0 |
+| Délai de détection de l'usure | ≈ 40 s (vibration à 1,65 mm/s) |
+| Règles de seuil déclenchées pendant toute l'usure | aucune (vibration < 2,8 mm/s, courant < 14 A) |
+
+L'alerte du modèle est transmise au chatbot et affichée dans Grafana (score et seuil appris). Lorsqu'une règle de sécurité est déjà déclenchée sur la pompe, l'alerte du modèle est masquée pour éviter les doublons.
+
+---
+
 ## Installation rapide
 
 **Prérequis** : Python 3.10+, Git, [Ollama](https://ollama.com/download) (une carte graphique est recommandée), [Docker Desktop](https://www.docker.com/products/docker-desktop/).
@@ -111,22 +154,22 @@ pip install -r requirements.txt
 ollama pull qwen3:8b
 ollama pull qwen3-embedding:0.6b
 python rag.py                     # construit l'index des procédures
-docker compose up -d              # démarre InfluxDB et Grafana
+git clone --depth 1 https://github.com/waico/SKAB.git data/SKAB   # optionnel : étude SKAB
 ```
 
-**Lancement** (un terminal par commande, environnement virtuel activé) :
+**Lancement** (Windows, une seule commande) :
 
-```bash
-python serveur_laiterie.py        # 1. usine virtuelle (OPC UA)
-uvicorn api:app                   # 2. API et moteur de règles
-streamlit run app.py              # 3. interface web → http://localhost:8501
+```powershell
+.\demarrer.ps1      # démarre Docker (InfluxDB, Grafana), l'usine, l'API et l'interface
+.\arreter.ps1       # arrête tout (l'historique est conservé)
 ```
 
-**Simuler une panne** (dans un 4e terminal) :
+**Démonstration** et **étude** :
 
 ```bash
-python panne.py activer vanne_bloquee_V12
-python panne.py reset
+python demo.py                    # scénario de pannes guidé, étape par étape
+python panne.py liste             # déclencher une panne à la main
+python ml/etude_skab.py           # reproduire l'étude sur données réelles
 ```
 
 | Service | Adresse |
@@ -148,6 +191,8 @@ python panne.py reset
 | `panne.py` | Déclenchement des pannes |
 | `regles.py` · `api.py` | Moteur de règles et API |
 | `documents/` · `rag.py` | Procédures de l'usine et moteur de recherche (RAG) |
+| `detecteur_ml.py` · `ml/` | Détecteur statistique en direct, étude SKAB et résultats |
+| `demarrer.ps1` · `arreter.ps1` · `demo.py` | Lancement, arrêt et scénario de démonstration |
 | `historien.py` | Écriture et lecture de l'historique (InfluxDB) |
 | `docker-compose.yml` · `grafana/` | InfluxDB, Grafana et tableau de bord provisionné |
 | `chatbot.py` · `app.py` | Chatbot et interface web |
