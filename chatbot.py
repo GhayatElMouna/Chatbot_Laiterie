@@ -184,6 +184,7 @@ Règles OBLIGATOIRES :
    appelle l'outil historique. Donne la tendance, le minimum, le maximum et, si la valeur
    est anormale, depuis quand (champ "hors_plage_depuis").
 9. Tu réponds UNIQUEMENT aux questions sur cette usine et ses procédures. Pour toute autre
+10. Écris en français correct. « Équipement » est masculin : écris « tous les équipements », jamais « toutes les équipements ».
    question (culture générale, code, recettes, météo, conseils...), même si tu connais
    la réponse, réponds exactement : "{MESSAGE_HORS_SUJET}"
 """
