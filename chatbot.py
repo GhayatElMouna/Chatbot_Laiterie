@@ -20,6 +20,12 @@ MODELE = "qwen3:8b"
 URL_API = "http://127.0.0.1:8000"
 MAX_APPELS_OUTILS = 5
 
+MESSAGE_HORS_SUJET = (
+    "Je ne connais pas la réponse : je suis l'assistant de supervision de l'usine et je "
+    "réponds uniquement aux questions sur l'état des équipements (pasteurisateur, pompes, "
+    "vannes, cuves, CIP) et sur les problèmes en cours."
+)
+
 with open("usine.yaml", encoding="utf-8") as f:
     CONFIG = yaml.safe_load(f)
 
@@ -89,6 +95,9 @@ Règles OBLIGATOIRES :
 5. Tu ne peux pas commander les machines (ouvrir une vanne, arrêter une pompe).
    Si on te le demande, explique qu'un opérateur habilité doit le faire.
 6. Indique l'heure des données (champ "horodatage") quand tu donnes l'état global.
+7. Tu réponds UNIQUEMENT aux questions sur l'état de cette usine. Pour toute autre
+   question (culture générale, code, recettes, météo, conseils...), même si tu connais
+   la réponse, réponds exactement : "{MESSAGE_HORS_SUJET}"
 """
 
 
@@ -97,6 +106,7 @@ Règles OBLIGATOIRES :
 # ---------------------------------------------------------------------------
 def repondre(historique, question, client=ollama):
     historique.append({"role": "user", "content": question})
+    outil_utilise = False
 
     for _ in range(MAX_APPELS_OUTILS):
         reponse = client.chat(
@@ -109,8 +119,14 @@ def repondre(historique, question, client=ollama):
         historique.append(message)
 
         if not message.tool_calls:      # plus d'outil à appeler : c'est la réponse finale
-            return message.content
+            if outil_utilise or "opérateur" in message.content.lower():
+                return message.content
+            # Sécurité : une réponse donnée SANS consulter l'usine ne vient pas des données.
+            # On ne la montre pas (sauf le refus de commander une machine, qui cite l'opérateur).
+            historique[-1] = {"role": "assistant", "content": MESSAGE_HORS_SUJET}
+            return MESSAGE_HORS_SUJET
 
+        outil_utilise = True
         for appel in message.tool_calls:
             nom, arguments = appel.function.name, appel.function.arguments or {}
             print(f"   [outil] {nom}({', '.join(f'{k}={v}' for k, v in arguments.items())})")
