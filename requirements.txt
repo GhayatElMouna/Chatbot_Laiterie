@@ -2,3 +2,5 @@ asyncua==2.0.1
 pyyaml==6.0.4
 fastapi==0.165.0
 uvicorn==0.55.0
+ollama==0.6.3
+httpx==0.29.0
