@@ -28,6 +28,7 @@ NB_CANDIDATS = 8        # sections gardées après la recherche par vecteurs
 NB_RESULTATS = 3        # sections renvoyées au chatbot après le reranking
 SCORE_MINIMUM = 0.2     # sous ce score du reranker, la section est jugée hors sujet
 SIMILARITE_MINIMUM = 0.5  # sous cette similarité, la section est jugée hors sujet
+ECART_MAXIMUM = 0.1      # on garde seulement les sections proches de la meilleure
 
 CONSIGNE_RECHERCHE = ("Étant donné une question d'un opérateur d'usine laitière, "
                       "retrouver le passage de procédure qui y répond")
@@ -145,6 +146,9 @@ def chercher(question, reranker=False):
     candidats = [dict(morceaux[i], similarite=round(float(similarites[i]), 3)) for i in meilleurs]
 
     candidats = [c for c in candidats if c["similarite"] >= SIMILARITE_MINIMUM]
+    if candidats:
+        meilleure = candidats[0]["similarite"]
+        candidats = [c for c in candidats if c["similarite"] >= meilleure - ECART_MAXIMUM]
     if reranker:
         try:
             for c in candidats:

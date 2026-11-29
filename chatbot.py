@@ -162,6 +162,8 @@ Règles OBLIGATOIRES :
    résultat contient aussi les procédures liées à ses alarmes (champ "procedures") :
    donne alors le problème, PUIS les étapes de la procédure, PUIS la source.
    Ne cite JAMAIS une source qui n'apparaît pas dans un résultat d'outil.
+   Ne donne des étapes à suivre QUE si elles viennent d'une procédure renvoyée par un outil ;
+   sinon, donne seulement la recommandation contenue dans le message de l'alarme.
 8. Pour une question sur le PASSÉ (depuis quand, tendance, évolution, "ça monte ?"),
    appelle l'outil historique. Donne la tendance, le minimum, le maximum et, si la valeur
    est anormale, depuis quand (champ "hors_plage_depuis").
@@ -190,32 +192,41 @@ def _verifier_sources(texte, resultats_outils):
 # 4) La BOUCLE : question -> le modèle appelle des outils -> réponse finale
 # ---------------------------------------------------------------------------
 def repondre(historique, question, client=ollama):
+    # Nettoie les puces copiées-collées ("• ", "- ", "* ") au début de la question
+    question = question.strip().lstrip("•-*· ").strip()
+    # Chaque question repart des consignes seules : le modèle ne peut pas recopier une
+    # ancienne réponse (périmée), il doit consulter l'usine à nouveau.
+    messages = [historique[0], {"role": "user", "content": question}]
     historique.append({"role": "user", "content": question})
+
+    def terminer(texte):
+        historique.append({"role": "assistant", "content": texte})
+        return texte
+
     outil_utilise = False
     relance_faite = False
+    procedures_forcees = False
     resultats_outils = []
 
-    for _ in range(MAX_APPELS_OUTILS):
+    for _ in range(MAX_APPELS_OUTILS + 2):
         reponse = client.chat(
             model=MODELE,
-            messages=historique,
+            messages=messages,
             tools=list(OUTILS.values()),
             think=False,               # Qwen3 répond directement, sans phase de "réflexion"
         )
         message = reponse.message
-        historique.append(message)
+        messages.append(message)
 
         if not message.tool_calls:      # plus d'outil à appeler : c'est la réponse finale
             texte = message.content or ""
             if outil_utilise or "opérateur" in texte.lower():
-                return _verifier_sources(texte, resultats_outils)
+                return terminer(_verifier_sources(texte, resultats_outils))
             if not relance_faite:
-                # Le modèle a répondu sans consulter l'usine (souvent en réutilisant une
-                # ancienne réponse de la conversation). On lui demande de vérifier à nouveau :
-                # les données changent à chaque seconde.
+                # Le modèle a répondu sans consulter l'usine : on lui demande de vérifier.
                 relance_faite = True
-                historique.pop()
-                historique.append({"role": "system", "content": (
+                messages.pop()
+                messages.append({"role": "system", "content": (
                     "Rappel : les données de l'usine changent en permanence. Pour répondre à "
                     "cette question, appelle un outil pour obtenir des données à jour, même si "
                     "la même question a déjà été posée. Pour une question sur QUOI FAIRE ou "
@@ -223,9 +234,24 @@ def repondre(historique, question, client=ollama):
                     "Si la question ne concerne ni l'usine ni ses procédures, "
                     f"réponds exactement : \"{MESSAGE_HORS_SUJET}\"")})
                 continue
+            if not procedures_forcees:
+                # Dernier filet de sécurité : le programme cherche lui-même dans les procédures.
+                # Si un passage correspond, le modèle doit répondre avec ; sinon, c'est hors sujet.
+                procedures_forcees = True
+                resultat = chercher_procedure(question)
+                if '"source"' in resultat:
+                    messages.pop()
+                    resultats_outils.append(resultat)
+                    historique.append({"role": "tool", "tool_name": "chercher_procedure",
+                                       "content": resultat})
+                    outil_utilise = True
+                    messages.append({"role": "system", "content": (
+                        "Passages des procédures de l'usine correspondant à la question : "
+                        f"{resultat}\nRéponds à la question UNIQUEMENT avec ce contenu, "
+                        "et termine par la source.")})
+                    continue
             # Sécurité : une réponse donnée SANS consulter l'usine ne vient pas des données.
-            historique[-1] = {"role": "assistant", "content": MESSAGE_HORS_SUJET}
-            return MESSAGE_HORS_SUJET
+            return terminer(MESSAGE_HORS_SUJET)
 
         outil_utilise = True
         for appel in message.tool_calls:
@@ -234,9 +260,10 @@ def repondre(historique, question, client=ollama):
             fonction = OUTILS.get(nom)
             resultat = fonction(**arguments) if fonction else f"Outil inconnu : {nom}"
             resultats_outils.append(resultat)
+            messages.append({"role": "tool", "tool_name": nom, "content": resultat})
             historique.append({"role": "tool", "tool_name": nom, "content": resultat})
 
-    return "Je n'ai pas réussi à obtenir une réponse fiable. Reformule ta question."
+    return terminer("Je n'ai pas réussi à obtenir une réponse fiable. Reformule ta question.")
 
 
 def main():

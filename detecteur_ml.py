@@ -89,5 +89,5 @@ class DetecteurP01:
                         f"Les seuils de sécurité ne sont pas encore dépassés, mais la pompe "
                         f"s'écarte de son fonctionnement normal appris : signe possible d'usure "
                         f"(roulements, alignement, roue). Planifier une inspection."),
-            "source": "modele_statistique",
+            "origine": "modele_statistique",
         }
