@@ -159,7 +159,8 @@ Règles OBLIGATOIRES :
    avec le contenu renvoyé, et termine par la source, par exemple : (source : procedure_cip.md).
    Si aucune procédure ne correspond, dis-le, sans inventer.
    Si la question porte sur un problème en cours, consulte l'état de l'équipement : le
-   résultat contient aussi les procédures liées à ses alarmes (champ "procedures").
+   résultat contient aussi les procédures liées à ses alarmes (champ "procedures") :
+   donne alors le problème, PUIS les étapes de la procédure, PUIS la source.
    Ne cite JAMAIS une source qui n'apparaît pas dans un résultat d'outil.
 8. Pour une question sur le PASSÉ (depuis quand, tendance, évolution, "ça monte ?"),
    appelle l'outil historique. Donne la tendance, le minimum, le maximum et, si la valeur
@@ -191,6 +192,7 @@ def _verifier_sources(texte, resultats_outils):
 def repondre(historique, question, client=ollama):
     historique.append({"role": "user", "content": question})
     outil_utilise = False
+    relance_faite = False
     resultats_outils = []
 
     for _ in range(MAX_APPELS_OUTILS):
@@ -204,10 +206,24 @@ def repondre(historique, question, client=ollama):
         historique.append(message)
 
         if not message.tool_calls:      # plus d'outil à appeler : c'est la réponse finale
-            if outil_utilise or "opérateur" in message.content.lower():
-                return _verifier_sources(message.content, resultats_outils)
+            texte = message.content or ""
+            if outil_utilise or "opérateur" in texte.lower():
+                return _verifier_sources(texte, resultats_outils)
+            if not relance_faite:
+                # Le modèle a répondu sans consulter l'usine (souvent en réutilisant une
+                # ancienne réponse de la conversation). On lui demande de vérifier à nouveau :
+                # les données changent à chaque seconde.
+                relance_faite = True
+                historique.pop()
+                historique.append({"role": "system", "content": (
+                    "Rappel : les données de l'usine changent en permanence. Pour répondre à "
+                    "cette question, appelle un outil pour obtenir des données à jour, même si "
+                    "la même question a déjà été posée. Pour une question sur QUOI FAIRE ou "
+                    "COMMENT FAIRE (lait dérivé, CIP, panne...), appelle chercher_procedure. "
+                    "Si la question ne concerne ni l'usine ni ses procédures, "
+                    f"réponds exactement : \"{MESSAGE_HORS_SUJET}\"")})
+                continue
             # Sécurité : une réponse donnée SANS consulter l'usine ne vient pas des données.
-            # On ne la montre pas (sauf le refus de commander une machine, qui cite l'opérateur).
             historique[-1] = {"role": "assistant", "content": MESSAGE_HORS_SUJET}
             return MESSAGE_HORS_SUJET
 
