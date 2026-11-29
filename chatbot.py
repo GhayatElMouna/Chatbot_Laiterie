@@ -2,8 +2,8 @@
 Chatbot de la laiterie virtuelle (Ollama + Qwen3, 100 % local).
 
 Le modèle ne connaît PAS l'état de l'usine. Pour répondre, il appelle des
-"outils" (des fonctions Python) qui interrogent l'API FastAPI. Il reformule
-ensuite les vraies valeurs en français.
+"outils" (des fonctions Python) qui interrogent l'API FastAPI et les procédures
+de l'usine (RAG). Il reformule ensuite les vraies valeurs en français.
 
 Prérequis (3 terminaux) :
     1) python serveur_laiterie.py
@@ -11,10 +11,13 @@ Prérequis (3 terminaux) :
     3) python chatbot.py
 """
 import json
+import re
 
 import httpx
 import ollama
 import yaml
+
+from rag import chercher
 
 MODELE = "qwen3:8b"
 URL_API = "http://127.0.0.1:8000"
@@ -23,7 +26,7 @@ MAX_APPELS_OUTILS = 5
 MESSAGE_HORS_SUJET = (
     "Je ne connais pas la réponse : je suis l'assistant de supervision de l'usine et je "
     "réponds uniquement aux questions sur l'état des équipements (pasteurisateur, pompes, "
-    "vannes, cuves, CIP) et sur les problèmes en cours."
+    "vannes, cuves, CIP), sur les problèmes en cours et sur les procédures de l'usine."
 )
 
 with open("usine.yaml", encoding="utf-8") as f:
@@ -63,12 +66,50 @@ def etat_equipement(nom: str) -> str:
         nom: identifiant de l'équipement, par exemple PAST01, P01, V12, T01, CIP01
 
     Returns:
-        Les mesures de l'équipement au format JSON
+        Les mesures de l'équipement au format JSON, et les procédures liées à ses alarmes
     """
-    return _appeler_api(f"/equipements/{nom}")
+    resultat = json.loads(_appeler_api(f"/equipements/{nom}"))
+    alarmes = resultat.get("alarmes") if isinstance(resultat, dict) else None
+    if alarmes:
+        # L'équipement a un problème : on joint directement les procédures correspondantes
+        try:
+            passages = chercher(" ".join(a["message"] for a in alarmes))
+            resultat["procedures"] = [
+                {"source": p["source"], "section": p["section"], "texte": p["texte"]} for p in passages
+            ]
+        except FileNotFoundError:
+            pass
+    return json.dumps(resultat, ensure_ascii=False)
 
 
-OUTILS = {"etat_usine": etat_usine, "etat_equipement": etat_equipement}
+def chercher_procedure(question: str) -> str:
+    """
+    Cherche dans les procédures et fiches de l'usine (dépannage, CIP, pasteurisation,
+    HACCP, sécurité, rôle des équipements). À utiliser pour "que faire si...",
+    "comment faire...", "pourquoi...", "à quoi sert...".
+
+    Args:
+        question: la question de l'opérateur, reformulée si besoin
+
+    Returns:
+        Les passages de procédures les plus pertinents, avec leur fichier source
+    """
+    try:
+        resultats = chercher(question)
+    except FileNotFoundError:
+        return json.dumps({"erreur": "Index des procédures absent. Lancer 'python rag.py'."},
+                          ensure_ascii=False)
+    if not resultats:
+        return json.dumps({"resultat": "Aucune procédure ne correspond à cette question."},
+                          ensure_ascii=False)
+    return json.dumps(
+        [{"source": r["source"], "section": r["section"], "texte": r["texte"]} for r in resultats],
+        ensure_ascii=False,
+    )
+
+
+OUTILS = {"etat_usine": etat_usine, "etat_equipement": etat_equipement,
+          "chercher_procedure": chercher_procedure}
 
 
 # ---------------------------------------------------------------------------
@@ -95,18 +136,41 @@ Règles OBLIGATOIRES :
 5. Tu ne peux pas commander les machines (ouvrir une vanne, arrêter une pompe).
    Si on te le demande, explique qu'un opérateur habilité doit le faire.
 6. Indique l'heure des données (champ "horodatage") quand tu donnes l'état global.
-7. Tu réponds UNIQUEMENT aux questions sur l'état de cette usine. Pour toute autre
+7. Pour une question sur QUOI FAIRE ou COMMENT FAIRE (dépannage, procédure, CIP, HACCP,
+   sécurité, rôle d'un équipement), appelle l'outil chercher_procedure. Réponds uniquement
+   avec le contenu renvoyé, et termine par la source, par exemple : (source : procedure_cip.md).
+   Si aucune procédure ne correspond, dis-le, sans inventer.
+   Si la question porte sur un problème en cours, consulte l'état de l'équipement : le
+   résultat contient aussi les procédures liées à ses alarmes (champ "procedures").
+   Ne cite JAMAIS une source qui n'apparaît pas dans un résultat d'outil.
+8. Tu réponds UNIQUEMENT aux questions sur cette usine et ses procédures. Pour toute autre
    question (culture générale, code, recettes, météo, conseils...), même si tu connais
    la réponse, réponds exactement : "{MESSAGE_HORS_SUJET}"
 """
 
 
 # ---------------------------------------------------------------------------
-# 3) La BOUCLE : question -> le modèle appelle des outils -> réponse finale
+# 3) Contrôle des sources citées
+# ---------------------------------------------------------------------------
+def _verifier_sources(texte, resultats_outils):
+    """Supprime toute mention '(source : xxx.md)' qui ne vient pas d'un résultat d'outil."""
+    sources_valides = set(re.findall(r'"source": "([^"]+)"', " ".join(resultats_outils)))
+
+    def remplacer(m):
+        noms = [n.strip() for n in re.split(r"[,;]| et ", m.group(1)) if n.strip()]
+        gardes = [n for n in noms if n in sources_valides]
+        return f"(source : {', '.join(gardes)})" if gardes else ""
+
+    return re.sub(r"\(sources? ?: ?([^)]*)\)", remplacer, texte).strip()
+
+
+# ---------------------------------------------------------------------------
+# 4) La BOUCLE : question -> le modèle appelle des outils -> réponse finale
 # ---------------------------------------------------------------------------
 def repondre(historique, question, client=ollama):
     historique.append({"role": "user", "content": question})
     outil_utilise = False
+    resultats_outils = []
 
     for _ in range(MAX_APPELS_OUTILS):
         reponse = client.chat(
@@ -120,7 +184,7 @@ def repondre(historique, question, client=ollama):
 
         if not message.tool_calls:      # plus d'outil à appeler : c'est la réponse finale
             if outil_utilise or "opérateur" in message.content.lower():
-                return message.content
+                return _verifier_sources(message.content, resultats_outils)
             # Sécurité : une réponse donnée SANS consulter l'usine ne vient pas des données.
             # On ne la montre pas (sauf le refus de commander une machine, qui cite l'opérateur).
             historique[-1] = {"role": "assistant", "content": MESSAGE_HORS_SUJET}
@@ -132,6 +196,7 @@ def repondre(historique, question, client=ollama):
             print(f"   [outil] {nom}({', '.join(f'{k}={v}' for k, v in arguments.items())})")
             fonction = OUTILS.get(nom)
             resultat = fonction(**arguments) if fonction else f"Outil inconnu : {nom}"
+            resultats_outils.append(resultat)
             historique.append({"role": "tool", "tool_name": nom, "content": resultat})
 
     return "Je n'ai pas réussi à obtenir une réponse fiable. Reformule ta question."
