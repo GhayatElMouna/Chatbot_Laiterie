@@ -53,9 +53,25 @@ def etat_usine() -> str:
     "quelle machine a un problème ?", "tout va bien ?".
 
     Returns:
-        L'état de l'usine au format JSON
+        L'état de l'usine au format JSON, avec les procédures liées aux alarmes
     """
-    return _appeler_api("/etat")
+    resultat = json.loads(_appeler_api("/etat"))
+    alarmes = resultat.get("alarmes") if isinstance(resultat, dict) else None
+    if alarmes:
+        # Pour chaque alarme, on joint la procédure la plus pertinente (une seule par fichier)
+        procedures, deja_vues = [], set()
+        try:
+            for alarme in alarmes:
+                for p in chercher(alarme["message"])[:1]:
+                    if p["source"] not in deja_vues:
+                        deja_vues.add(p["source"])
+                        procedures.append({"source": p["source"], "section": p["section"],
+                                           "texte": p["texte"]})
+        except FileNotFoundError:
+            pass
+        if procedures:
+            resultat["procedures"] = procedures
+    return json.dumps(resultat, ensure_ascii=False)
 
 
 def etat_equipement(nom: str) -> str:
@@ -158,8 +174,8 @@ Règles OBLIGATOIRES :
    sécurité, rôle d'un équipement), appelle l'outil chercher_procedure. Réponds uniquement
    avec le contenu renvoyé, et termine par la source, par exemple : (source : procedure_cip.md).
    Si aucune procédure ne correspond, dis-le, sans inventer.
-   Si la question porte sur un problème en cours, consulte l'état de l'équipement : le
-   résultat contient aussi les procédures liées à ses alarmes (champ "procedures") :
+   Si la question porte sur un problème en cours, consulte l'état de l'usine ou de l'équipement :
+   le résultat contient aussi les procédures liées aux alarmes (champ "procedures") :
    donne alors le problème, PUIS les étapes de la procédure, PUIS la source.
    Ne cite JAMAIS une source qui n'apparaît pas dans un résultat d'outil.
    Ne donne des étapes à suivre QUE si elles viennent d'une procédure renvoyée par un outil ;
