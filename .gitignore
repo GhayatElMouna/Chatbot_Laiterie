@@ -4,3 +4,4 @@ __pycache__/
 .env
 index_procedures.json
 .processus.txt
+data/
