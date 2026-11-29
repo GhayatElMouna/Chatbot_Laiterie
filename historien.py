@@ -35,7 +35,7 @@ def _connexion():
 # ---------------------------------------------------------------------------
 # Écriture
 # ---------------------------------------------------------------------------
-def ecrire(config, mesures, alarmes, statuts):
+def ecrire(config, mesures, alarmes, statuts, ml=None):
     """Enregistre un instantané de l'usine (appelé chaque seconde par l'API)."""
     maintenant = datetime.now(timezone.utc)
     points = []
@@ -56,6 +56,11 @@ def ecrire(config, mesures, alarmes, statuts):
                   .field("nb_anomalies", sum(1 for a in alarmes if a["niveau"] == "ANOMALIE"))
                   .field("nb_alertes", sum(1 for a in alarmes if a["niveau"] == "ALERTE"))
                   .time(maintenant))
+
+    if ml and ml.get("score") is not None:
+        points.append(Point("ml").tag("equipement", "P01")
+                      .field("score", float(ml["score"])).field("seuil", float(ml["seuil"]))
+                      .time(maintenant))
 
     _connexion().write_api(write_options=SYNCHRONOUS).write(bucket=INFLUX_BUCKET, record=points)
 

@@ -16,6 +16,7 @@ from asyncua import Client
 from fastapi import FastAPI, HTTPException
 
 import historien
+from detecteur_ml import DetecteurP01
 from regles import evaluer, statut_equipement
 
 URL_OPCUA = "opc.tcp://localhost:4840/laiterie/"
@@ -24,6 +25,18 @@ DONNEES_TROP_VIEILLES = 5   # secondes
 
 with open(FICHIER_USINE, encoding="utf-8") as f:
     CONFIG = yaml.safe_load(f)
+
+# Détecteur statistique : apprend le fonctionnement normal de P01 au démarrage (< 1 s)
+detecteur = DetecteurP01(CONFIG)
+
+
+def toutes_les_alarmes():
+    """Alarmes des règles + alarme du modèle statistique (si les règles ne voient rien sur P01)."""
+    alarmes = evaluer(CONFIG, cache["mesures"], time.time() - cache["debut_phase_cip"])
+    alarme_ml = detecteur.alarme()
+    if alarme_ml and not any(a["equipement"] in ("P01", "PAST01") for a in alarmes):
+        alarmes.append(alarme_ml)
+    return alarmes
 
 # Dernières données lues sur l'usine (mises à jour en arrière-plan)
 cache = {
@@ -43,9 +56,10 @@ async def enregistrer_historique():
     if time.time() < cache["prochain_essai_historien"]:
         return   # InfluxDB a échoué récemment : on attend avant de réessayer
     try:
-        alarmes = evaluer(CONFIG, cache["mesures"], time.time() - cache["debut_phase_cip"])
+        alarmes = toutes_les_alarmes()
         statuts = {nom: statut_equipement(nom, alarmes) for nom in CONFIG["equipements"]}
-        await asyncio.to_thread(historien.ecrire, CONFIG, cache["mesures"], alarmes, statuts)
+        await asyncio.to_thread(historien.ecrire, CONFIG, cache["mesures"], alarmes, statuts,
+                                detecteur.etat)
         cache["historien"] = "ok"
     except Exception as e:
         cache["historien"] = f"InfluxDB indisponible ({type(e).__name__}). Lancer 'docker compose up -d'."
@@ -72,6 +86,7 @@ async def collecter():
                     cache["mesures"] = dict(zip(cles, valeurs))
                     cache["pannes"] = await noeud_pannes.read_value() or ""
                     cache["horodatage"] = time.time()
+                    detecteur.mettre_a_jour(cache["mesures"])
 
                     phase = cache["mesures"].get(("CIP01", "Phase"))
                     if phase != cache["phase_cip"]:
@@ -103,8 +118,7 @@ def donnees_fraiches():
     age = time.time() - cache["horodatage"]
     if cache["horodatage"] == 0 or age > DONNEES_TROP_VIEILLES:
         raise HTTPException(status_code=503, detail=cache["erreur"] or "Pas encore de données de l'usine.")
-    alarmes = evaluer(CONFIG, cache["mesures"], time.time() - cache["debut_phase_cip"])
-    return cache["mesures"], alarmes
+    return cache["mesures"], toutes_les_alarmes()
 
 
 def decrire_equipement(nom, mesures, alarmes):
@@ -161,6 +175,14 @@ def un_equipement(nom: str):
 def liste_alarmes():
     _, alarmes = donnees_fraiches()
     return alarmes
+
+
+@app.get("/ml")
+def etat_modele_statistique():
+    """Score du détecteur statistique de P01 : score actuel, seuil appris, écarts par variable."""
+    donnees_fraiches()
+    return {"methode": "T² de Hotelling sur vibration et courant de P01 et débit du pasteurisateur",
+            **detecteur.etat}
 
 
 @app.get("/historique/{nom}/{capteur}")

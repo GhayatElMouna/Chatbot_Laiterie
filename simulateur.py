@@ -26,7 +26,11 @@ PANNES_CONNUES = {
     "refroidissement_PAST01": "La température de sortie du pasteurisateur descend sous 72 °C",
     "cuve_chaude_T01": "Le groupe froid de la cuve T01 est en panne : le lait se réchauffe",
     "cip_soude_froide": "Pendant la phase soude, la température du CIP reste sous 70 °C",
+    "derive_lente_P01": "Usure progressive de P01 : vibration et courant montent lentement, "
+                        "sans dépasser les seuils (détectable seulement par le modèle statistique)",
 }
+
+DUREE_DERIVE = 180   # secondes pour que la dérive lente atteigne son maximum
 
 
 class Usine:
@@ -44,6 +48,7 @@ class Usine:
         # Le CIP démarre en "attente"
         self.phase_cip = len(PHASES_CIP) - 1
         self.temps_dans_phase = 0
+        self.secondes_derive = 0
 
     def _approcher(self, cle, cible, vitesse):
         """La valeur se rapproche de sa cible petit à petit (comme une vraie température)."""
@@ -62,14 +67,19 @@ class Usine:
         e = self.etat
 
         # --- Pompe P01 (alimente le pasteurisateur) ---
+        # Dérive lente : progresse de 0 à 1 en DUREE_DERIVE secondes, puis reste au maximum
+        self.secondes_derive = self.secondes_derive + 1 if "derive_lente_P01" in pannes else 0
+        usure = min(self.secondes_derive / DUREE_DERIVE, 1.0)
+
         if "cavitation_P01" in pannes:
             self._approcher(("P01", "Vibration"), 6.5, 0.2)
             e[("P01", "Courant")] = 10.0 + random.uniform(-1.5, 1.5)   # courant qui oscille
             debit_cible = 9000
         else:
-            self._approcher(("P01", "Vibration"), 1.5, 0.2)
-            self._approcher(("P01", "Courant"), 12.0, 0.3)
-            debit_cible = 12000
+            # Usure : vibration 1,5 -> 2,4 mm/s et courant 12 -> 13 A (sous les seuils de 2,8 et 14)
+            self._approcher(("P01", "Vibration"), 1.5 + 0.9 * usure, 0.2)
+            self._approcher(("P01", "Courant"), 12.0 + 1.0 * usure, 0.3)
+            debit_cible = 12000 - 900 * usure                          # reste au-dessus de 10 000
 
         # --- Pasteurisateur PAST01 ---
         temp_cible = 70.5 if "refroidissement_PAST01" in pannes else 72.8

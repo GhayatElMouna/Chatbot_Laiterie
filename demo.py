@@ -27,6 +27,14 @@ SCENARIO = [
         "questions": ["Quelle machine a un problème ?"],
     },
     {
+        "titre": "Usure lente de la pompe P01 (maintenance prédictive)",
+        "pannes": ["derive_lente_P01"],
+        "montrer": "Grafana (panneau du bas) : le score d'anomalie de P01 franchit son seuil en ~40 s, "
+                   "alors que la vibration reste sous 2,8 mm/s : aucune règle ne se déclenche.",
+        "questions": ["Est-ce que tout va bien dans l'usine ?",
+                      "Que se passe-t-il sur la pompe P01 ?"],
+    },
+    {
         "titre": "La pompe P01 commence à caviter",
         "pannes": ["cavitation_P01"],
         "montrer": "Grafana : la vibration de P01 dépasse 2,8 puis 4,5 mm/s ; "
