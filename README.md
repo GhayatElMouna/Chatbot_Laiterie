@@ -12,6 +12,7 @@ Le système lit l'usine en **OPC UA** (le standard de l'industrie), diagnostique
 flowchart LR
     U["Usine<br/>(capteurs, PLC)"] -->|OPC UA| A["API + moteur de règles<br/>OK / ALERTE / ANOMALIE"]
     A -->|JSON| C["Chatbot<br/>LLM local + appel d'outils"]
+    D["Procédures<br/>(RAG)"] -->|passages + source| C
     C --> W["Interface web"]
     A -->|état en direct| W
 ```
@@ -22,15 +23,17 @@ flowchart LR
 | **Moteur de règles** | Diagnostic déterministe, avec un message et une recommandation pour chaque alarme |
 | **API** | État de l'usine et alarmes en JSON ; refuse de répondre avec des données périmées |
 | **Chatbot** | Comprend la question, **appelle l'API comme un outil**, puis reformule la réponse |
+| **Procédures (RAG)** | Fiches de dépannage, procédures CIP et pasteurisation, consignes HACCP, recherchées par similarité sémantique et citées avec leur source |
 | **Interface web** | Chat et tableau d'état en direct |
 
-Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent des capteurs, et les diagnostics viennent des règles.
+Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent des capteurs, les diagnostics viennent des règles, et les actions à mener viennent des procédures de l'usine.
 
 ---
 
 ## Points clés
 
 - **Fiabilité** : chaque réponse s'appuie sur une lecture de l'usine. L'interface indique les données consultées.
+- **Réponses actionnables** : quand un équipement est en défaut, l'assistant joint automatiquement la procédure correspondante et cite son fichier source. Une source qui ne provient pas des documents est supprimée de la réponse.
 - **Diagnostic explicable** : les alarmes viennent de seuils issus de références industrielles et réglementaires (voir [Sources de données](#sources-de-données)).
 - **Sécurité** : l'assistant est en **lecture seule**. Il ne commande jamais un équipement ; toute action reste réservée à un opérateur habilité, comme l'exige la démarche HACCP.
 - **Périmètre maîtrisé** : il refuse les questions sans rapport avec l'usine (consigne du modèle et contrôle dans le code).
@@ -48,6 +51,7 @@ Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent
 | Configuration | **YAML** | Description de l'usine : équipements, capteurs, valeurs normales, plages de fonctionnement |
 | API | **FastAPI** + Uvicorn | Exposition de l'état de l'usine et des alarmes en JSON, documentation interactive automatique |
 | Modèle de langage | **Ollama** + **Qwen3 8B** | Modèle exécuté en local, avec appel d'outils (*tool calling*) pour interroger l'API |
+| Recherche documentaire (RAG) | **Qwen3-Embedding 0.6B** + NumPy | Indexation des procédures et recherche par similarité cosinus |
 | Interface | **Streamlit** | Interface web : chat et état de l'usine en direct |
 | Versionnement | **Git** / GitHub | Historique du projet |
 
@@ -95,6 +99,8 @@ python -m venv .venv
 .venv\Scripts\activate            # Linux / macOS : source .venv/bin/activate
 pip install -r requirements.txt
 ollama pull qwen3:8b
+ollama pull qwen3-embedding:0.6b
+python rag.py                     # construit l'index des procédures
 ```
 
 **Lancement** (un terminal par commande, environnement virtuel activé) :
@@ -124,4 +130,5 @@ Documentation de l'API : http://127.0.0.1:8000/docs
 | `simulateur.py` · `serveur_laiterie.py` | Usine virtuelle et serveur OPC UA |
 | `panne.py` | Déclenchement des pannes |
 | `regles.py` · `api.py` | Moteur de règles et API |
+| `documents/` · `rag.py` | Procédures de l'usine et moteur de recherche (RAG) |
 | `chatbot.py` · `app.py` | Chatbot et interface web |
