@@ -1,6 +1,6 @@
-﻿{
+{
   "uid": "laiterie",
-  "title": "Laiterie virtuelle â€” supervision",
+  "title": "Laiterie virtuelle — supervision",
   "tags": [
     "laiterie"
   ],
@@ -127,7 +127,7 @@
     {
       "id": 3,
       "type": "state-timeline",
-      "title": "Statut des Ã©quipements",
+      "title": "Statut des équipements",
       "datasource": {
         "type": "influxdb",
         "uid": "influx-laiterie"
@@ -205,8 +205,8 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Pasteurisateur â€” tempÃ©rature de sortie (seuil 72 Â°C)",
-      "description": "Sous 72 Â°C, la vanne FDV dÃ©rive le lait.",
+      "title": "Pasteurisateur — température de sortie (seuil 72 °C)",
+      "description": "Sous 72 °C, la vanne FDV dérive le lait.",
       "datasource": {
         "type": "influxdb",
         "uid": "influx-laiterie"
@@ -269,7 +269,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Pasteurisateur â€” dÃ©bit",
+      "title": "Pasteurisateur — débit",
       "description": "",
       "datasource": {
         "type": "influxdb",
@@ -398,7 +398,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "TempÃ©rature des cuves (max 6 Â°C)",
+      "title": "Température des cuves (max 6 °C)",
       "description": "",
       "datasource": {
         "type": "influxdb",
@@ -461,7 +461,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "CIP â€” tempÃ©rature et conductivitÃ©",
+      "title": "CIP — température et conductivité",
       "description": "",
       "datasource": {
         "type": "influxdb",
@@ -494,7 +494,32 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Température (°C)"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Conductivité (mS/cm)"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
