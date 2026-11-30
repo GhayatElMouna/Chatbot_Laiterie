@@ -12,7 +12,7 @@ Le système lit l'usine en **OPC UA** (le standard de l'industrie), diagnostique
 flowchart LR
     U["Usine<br/>(capteurs, PLC)"] -->|OPC UA| A["API + moteur de règles<br/>OK / ALERTE / ANOMALIE"]
     A -->|JSON| C["Chatbot<br/>LLM local + appel d'outils"]
-    D["Procédures<br/>(RAG)"] -->|passages + source| C
+    D["Procédures (RAG)<br/>base vectorielle Qdrant"] -->|passages + source| C
     C --> W["Interface web"]
     A -->|état en direct| W
     A -->|chaque seconde| H["Historique<br/>InfluxDB"]
@@ -27,7 +27,7 @@ flowchart LR
 | **Moteur de règles** | Diagnostic déterministe, avec un message et une recommandation pour chaque alarme |
 | **API** | État de l'usine et alarmes en JSON ; refuse de répondre avec des données périmées |
 | **Chatbot** | Comprend la question, **appelle l'API comme un outil**, puis reformule la réponse |
-| **Procédures (RAG)** | Fiches de dépannage, procédures CIP et pasteurisation, consignes HACCP, recherchées par similarité sémantique et citées avec leur source |
+| **Procédures (RAG)** | Fiches de dépannage, procédures CIP et pasteurisation, consignes HACCP, indexées dans la base vectorielle Qdrant, recherchées par similarité sémantique et citées avec leur source |
 | **Modèle statistique** | Apprend le fonctionnement normal de la pompe P01 et signale une dérive avant que les seuils de sécurité soient atteints |
 | **Historique** | Mesures enregistrées chaque seconde dans InfluxDB ; tendances et « depuis quand ? » pour le chatbot |
 | **Tableaux de bord** | Grafana : courbes avec seuils, statut des équipements dans le temps, compteurs d'alarmes |
@@ -47,7 +47,7 @@ Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent
 - **Sécurité** : l'assistant est en **lecture seule**. Il ne commande jamais un équipement ; toute action reste réservée à un opérateur habilité, comme l'exige la démarche HACCP.
 - **Périmètre maîtrisé** : il refuse les questions sans rapport avec l'usine (consigne du modèle et contrôle dans le code).
 - **Confidentialité** : le modèle est exécuté localement, sans appel à un service externe.
-- **Robustesse** : si la base d'historique est indisponible, la supervision et le chatbot continuent de fonctionner.
+- **Robustesse** : si la base d'historique ou la base vectorielle est indisponible, la supervision et le chatbot continuent de fonctionner.
 - **Prêt pour le terrain** : l'usine est aujourd'hui simulée. Pour se brancher sur de vrais automates, il suffit de remplacer le serveur simulé par l'adresse OPC UA de l'automate.
 
 ---
@@ -61,11 +61,11 @@ Le modèle de langage ne fait que **comprendre et formuler**. Les faits viennent
 | Configuration | **YAML** | Description de l'usine : équipements, capteurs, valeurs normales, plages de fonctionnement |
 | API | **FastAPI** + Uvicorn | Exposition de l'état de l'usine et des alarmes en JSON, documentation interactive automatique |
 | Modèle de langage | **Ollama** + **Qwen3 8B** | Modèle exécuté en local, avec appel d'outils (*tool calling*) pour interroger l'API |
-| Recherche documentaire (RAG) | **Qwen3-Embedding 0.6B** + NumPy | Indexation des procédures et recherche par similarité cosinus |
+| Recherche documentaire (RAG) | **Qwen3-Embedding 0.6B** + **Qdrant** | Base vectorielle des procédures, recherche par similarité cosinus ; repli en mémoire (NumPy) si Qdrant est indisponible |
 | Détection d'anomalies | **NumPy**, **scikit-learn**, **pandas**, **Matplotlib** | T² de Hotelling et Isolation Forest, évaluation sur le jeu SKAB, figures |
 | Historique | **InfluxDB 2** | Base de séries temporelles : une mesure par capteur et par seconde, conservée 7 jours |
 | Tableaux de bord | **Grafana** | Supervision visuelle : seuils, statuts, compteurs d'alarmes (tableau de bord provisionné automatiquement) |
-| Conteneurs | **Docker Compose** | Lancement d'InfluxDB et de Grafana en une commande |
+| Conteneurs | **Docker Compose** | Lancement d'InfluxDB, de Grafana et de Qdrant en une commande |
 | Interface | **Streamlit** | Interface web : chat et état de l'usine en direct |
 | Versionnement | **Git** / GitHub | Historique du projet |
 
@@ -160,7 +160,7 @@ git clone --depth 1 https://github.com/waico/SKAB.git data/SKAB   # optionnel : 
 **Lancement** (Windows, une seule commande) :
 
 ```powershell
-.\demarrer.ps1      # démarre Docker (InfluxDB, Grafana), l'usine, l'API et l'interface
+.\demarrer.ps1      # démarre Docker (InfluxDB, Grafana, Qdrant), l'usine, l'API et l'interface
 .\arreter.ps1       # arrête tout (l'historique est conservé)
 ```
 
@@ -177,6 +177,7 @@ python ml/etude_skab.py           # reproduire l'étude sur données réelles
 | Interface du chatbot | http://localhost:8501 |
 | Tableau de bord Grafana | http://localhost:3000 (consultation libre ; administration : `admin` / `laiterie123`) |
 | Documentation de l'API | http://127.0.0.1:8000/docs |
+| Base vectorielle Qdrant | http://127.0.0.1:6433/dashboard |
 
 > Les identifiants fournis dans `docker-compose.yml` sont destinés au développement uniquement.
 
@@ -194,5 +195,5 @@ python ml/etude_skab.py           # reproduire l'étude sur données réelles
 | `detecteur_ml.py` · `ml/` | Détecteur statistique en direct, étude SKAB et résultats |
 | `demarrer.ps1` · `arreter.ps1` · `demo.py` | Lancement, arrêt et scénario de démonstration |
 | `historien.py` | Écriture et lecture de l'historique (InfluxDB) |
-| `docker-compose.yml` · `grafana/` | InfluxDB, Grafana et tableau de bord provisionné |
+| `docker-compose.yml` · `grafana/` | InfluxDB, Grafana, Qdrant et tableau de bord provisionné |
 | `chatbot.py` · `app.py` | Chatbot et interface web |

@@ -1,34 +1,40 @@
-"""
-RAG sur les procédures de l'usine (100 % local avec Ollama).
+﻿"""
+RAG sur les procédures de l'usine (100 % local : Ollama + Qdrant).
 
 1) INDEXATION  (à relancer quand on modifie un document)
        python rag.py
    - découpe chaque fichier de documents/ en sections (titres "## ...")
    - transforme chaque section en vecteur avec qwen3-embedding
-   - enregistre le tout dans index_procedures.json
+   - enregistre les vecteurs dans la base vectorielle Qdrant (collection "procedures")
+   - garde une copie dans index_procedures.json (secours si Qdrant est arrêté)
 
 2) RECHERCHE   (utilisée par le chatbot)
    chercher("que faire si la pompe cavite ?")
    - transforme la question en vecteur
-   - garde les sections les plus proches (similarité cosinus)
-   - les reclasse avec Qwen3-Reranker, qui juge si chaque section répond à la question
+   - Qdrant renvoie les sections les plus proches (similarité cosinus)
+   - si Qdrant est indisponible : même recherche en mémoire avec NumPy
 """
 import json
-import math
+import os
+import time
 from pathlib import Path
 
 import numpy as np
 import ollama
+from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, PointStruct, VectorParams
 
 DOSSIER_DOCUMENTS = Path("documents")
 FICHIER_INDEX = Path("index_procedures.json")
 MODELE_EMBEDDING = "qwen3-embedding:0.6b"
-MODELE_RERANKER = "dengcao/Qwen3-Reranker-0.6B:Q8_0"
-NB_CANDIDATS = 8        # sections gardées après la recherche par vecteurs
-NB_RESULTATS = 3        # sections renvoyées au chatbot après le reranking
-SCORE_MINIMUM = 0.2     # sous ce score du reranker, la section est jugée hors sujet
+QDRANT_URL = os.getenv("QDRANT_URL", "http://127.0.0.1:6433")
+COLLECTION = "procedures"
+
+NB_CANDIDATS = 8          # sections demandées à la recherche par vecteurs
+NB_RESULTATS = 3          # sections renvoyées au chatbot
 SIMILARITE_MINIMUM = 0.5  # sous cette similarité, la section est jugée hors sujet
-ECART_MAXIMUM = 0.1      # on garde seulement les sections proches de la meilleure
+ECART_MAXIMUM = 0.1       # on ne garde que les sections proches de la meilleure
+NOUVEL_ESSAI_QDRANT = 30  # secondes avant de réessayer Qdrant après un échec
 
 CONSIGNE_RECHERCHE = ("Étant donné une question d'un opérateur d'usine laitière, "
                       "retrouver le passage de procédure qui y répond")
@@ -71,6 +77,36 @@ def _normaliser(vecteurs):
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
 
+# ---------------------------------------------------------------------------
+# 2) Base vectorielle Qdrant
+# ---------------------------------------------------------------------------
+_client = None
+
+
+def _qdrant():
+    global _client
+    if _client is None:
+        _client = QdrantClient(url=QDRANT_URL, timeout=3, check_compatibility=False)
+    return _client
+
+
+def _envoyer_dans_qdrant(morceaux, vecteurs):
+    """(Re)crée la collection et y enregistre toutes les sections avec leur vecteur."""
+    client = _qdrant()
+    if client.collection_exists(COLLECTION):
+        client.delete_collection(COLLECTION)
+    client.create_collection(
+        COLLECTION,
+        vectors_config=VectorParams(size=len(vecteurs[0]), distance=Distance.COSINE),
+    )
+    client.upsert(
+        COLLECTION,
+        points=[PointStruct(id=i, vector=[float(x) for x in v], payload=m)
+                for i, (m, v) in enumerate(zip(morceaux, vecteurs))],
+        wait=True,
+    )
+
+
 def construire_index():
     morceaux = []
     for chemin in sorted(DOSSIER_DOCUMENTS.glob("*.md")):
@@ -81,18 +117,27 @@ def construire_index():
     print(f"{len(morceaux)} sections trouvées dans {DOSSIER_DOCUMENTS}/. Calcul des vecteurs...")
     reponse = ollama.embed(model=MODELE_EMBEDDING, input=[m["texte"] for m in morceaux])
     vecteurs = _normaliser(reponse.embeddings)
-    for morceau, vecteur in zip(morceaux, vecteurs):
-        morceau["vecteur"] = vecteur.round(6).tolist()
 
-    FICHIER_INDEX.write_text(json.dumps(morceaux, ensure_ascii=False), encoding="utf-8")
-    print(f"Index enregistré dans {FICHIER_INDEX} ({len(morceaux)} sections, "
-          f"vecteurs de dimension {len(vecteurs[0])}).")
+    # Copie de secours (utilisée si Qdrant est arrêté)
+    copie = [dict(m, vecteur=v.round(6).tolist()) for m, v in zip(morceaux, vecteurs)]
+    FICHIER_INDEX.write_text(json.dumps(copie, ensure_ascii=False), encoding="utf-8")
+    print(f"Copie de secours enregistrée dans {FICHIER_INDEX} "
+          f"(vecteurs de dimension {len(vecteurs[0])}).")
+
+    try:
+        _envoyer_dans_qdrant(morceaux, vecteurs)
+        print(f"Collection Qdrant '{COLLECTION}' créée : {len(morceaux)} sections ({QDRANT_URL}).")
+    except Exception as e:
+        print(f"!! Qdrant indisponible ({type(e).__name__}) : seule la copie de secours est à jour.")
 
 
 # ---------------------------------------------------------------------------
-# 2) Recherche
+# 3) Recherche
 # ---------------------------------------------------------------------------
 _index_en_memoire = None
+_qdrant_pret = False
+_dernier_echec = -NOUVEL_ESSAI_QDRANT
+dernier_moteur = None   # "qdrant" ou "numpy" : moteur utilisé par la dernière recherche
 
 
 def _charger_index():
@@ -106,66 +151,72 @@ def _charger_index():
     return _index_en_memoire
 
 
-def _score_reranker(question, texte):
-    """
-    Demande au reranker si le texte répond à la question.
-    Renvoie la probabilité de "yes" (entre 0 et 1).
-    Format de prompt prévu par le modèle Qwen3-Reranker.
-    """
-    prompt = (
-        "<|im_start|>system\nJudge whether the Document meets the requirements based on the "
-        "Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\"."
-        "<|im_end|>\n<|im_start|>user\n"
-        f"<Instruct>: {CONSIGNE_RECHERCHE}\n<Query>: {question}\n<Document>: {texte}"
-        "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-    )
-    r = ollama.generate(model=MODELE_RERANKER, prompt=prompt, raw=True,
-                        logprobs=True, top_logprobs=20,
-                        options={"num_predict": 1, "temperature": 0})
-    if r.logprobs:
-        probas = {"yes": -math.inf, "no": -math.inf}
-        for candidat in r.logprobs[0].top_logprobs or []:
-            mot = candidat.token.strip().lower()
-            if mot in probas:
-                probas[mot] = max(probas[mot], candidat.logprob)
-        if probas["yes"] > -math.inf or probas["no"] > -math.inf:
-            oui, non = math.exp(probas["yes"]), math.exp(probas["no"])
-            return oui / (oui + non)
-    # Repli si les probabilités ne sont pas disponibles : on lit simplement le mot produit
-    return 1.0 if r.response.strip().lower().startswith("yes") else 0.0
+def _qdrant_disponible():
+    """Vérifie Qdrant au premier appel ; recharge la collection si elle est absente ou incomplète."""
+    global _qdrant_pret, _dernier_echec
+    if _qdrant_pret:
+        return True
+    if time.monotonic() - _dernier_echec < NOUVEL_ESSAI_QDRANT:
+        return False
+    try:
+        client = _qdrant()
+        morceaux, matrice = _charger_index()
+        if (not client.collection_exists(COLLECTION)
+                or client.count(COLLECTION).count != len(morceaux)):
+            _envoyer_dans_qdrant(morceaux, matrice)
+        _qdrant_pret = True
+    except Exception as e:
+        print(f"   [rag] Qdrant indisponible ({type(e).__name__}) : recherche en mémoire")
+        _dernier_echec = time.monotonic()
+    return _qdrant_pret
 
 
-def chercher(question, reranker=False):
-    """Renvoie les sections de procédures les plus pertinentes pour la question."""
+def _chercher_qdrant(vecteur):
+    global _qdrant_pret, _dernier_echec
+    try:
+        points = _qdrant().query_points(
+            COLLECTION, query=[float(x) for x in vecteur], limit=NB_CANDIDATS, with_payload=True,
+        ).points
+        return [dict(p.payload, similarite=round(float(p.score), 3)) for p in points]
+    except Exception as e:
+        print(f"   [rag] Qdrant indisponible ({type(e).__name__}) : recherche en mémoire")
+        _qdrant_pret, _dernier_echec = False, time.monotonic()
+        return None
+
+
+def _chercher_numpy(vecteur):
     morceaux, matrice = _charger_index()
-
-    requete = f"Instruct: {CONSIGNE_RECHERCHE}\nQuery: {question}"
-    vecteur = _normaliser(ollama.embed(model=MODELE_EMBEDDING, input=[requete]).embeddings)[0]
     similarites = matrice @ vecteur
     meilleurs = np.argsort(-similarites)[:NB_CANDIDATS]
-    candidats = [dict(morceaux[i], similarite=round(float(similarites[i]), 3)) for i in meilleurs]
+    return [dict(morceaux[i], similarite=round(float(similarites[i]), 3)) for i in meilleurs]
+
+
+def chercher(question):
+    """Renvoie les sections de procédures les plus pertinentes pour la question."""
+    global dernier_moteur
+    requete = f"Instruct: {CONSIGNE_RECHERCHE}\nQuery: {question}"
+    vecteur = _normaliser(ollama.embed(model=MODELE_EMBEDDING, input=[requete]).embeddings)[0]
+
+    candidats = _chercher_qdrant(vecteur) if _qdrant_disponible() else None
+    dernier_moteur = "qdrant" if candidats is not None else "numpy"
+    if candidats is None:
+        candidats = _chercher_numpy(vecteur)
 
     candidats = [c for c in candidats if c["similarite"] >= SIMILARITE_MINIMUM]
     if candidats:
         meilleure = candidats[0]["similarite"]
         candidats = [c for c in candidats if c["similarite"] >= meilleure - ECART_MAXIMUM]
-    if reranker:
-        try:
-            for c in candidats:
-                c["score"] = round(_score_reranker(question, c["texte"]), 3)
-            candidats.sort(key=lambda c: c["score"], reverse=True)
-            candidats = [c for c in candidats if c["score"] >= SCORE_MINIMUM]
-        except ollama.ResponseError as e:
-            # Reranker indisponible : on garde l'ordre de la recherche par vecteurs
-            print(f"   [rag] reranker indisponible ({e.error}), classement par similarité")
-
     return candidats[:NB_RESULTATS]
 
 
 if __name__ == "__main__":
     construire_index()
     print("\nTest de recherche :")
-    for q in ["Que faire si la pompe cavite ?", "Que faire du lait dérivé ?", "Donne-moi une recette de couscous"]:
-        print(f"\n> {q}")
-        for r in chercher(q):
+    for q in ["Que faire si la pompe cavite ?", "Que faire du lait dérivé ?",
+              "Donne-moi une recette de couscous"]:
+        resultats = chercher(q)
+        print(f"\n> {q}   [moteur : {dernier_moteur}]")
+        for r in resultats:
             print(f"   {r['similarite']}  {r['source']} — {r['section']}")
+        if not resultats:
+            print("   (aucune procédure pertinente)")

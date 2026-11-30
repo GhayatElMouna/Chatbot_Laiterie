@@ -37,7 +37,16 @@ services:
     depends_on:
       - influxdb
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: laiterie-qdrant
+    ports:
+      - "6433:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
 volumes:
   influxdb-data:
   influxdb-config:
   grafana-data:
+  qdrant-data:
