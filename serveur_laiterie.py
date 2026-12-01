@@ -2,7 +2,7 @@ import asyncio
 import yaml
 from asyncua import Server, ua
 
-from simulateur import Usine, PANNES_CONNUES
+from simulateur import Usine, PANNES_CONNUES, MODES_LIGNE
 
 FICHIER_USINE = "usine.yaml"
 
@@ -45,6 +45,8 @@ async def main():
     # Les consignes des vannes peuvent être modifiées par un client
     for vanne in ("V10", "V11", "V12"):
         await noeuds[(vanne, "Consigne")].set_writable()
+    # Le mode de la ligne (production, cip, arret) est choisi par l'opérateur
+    await noeuds[("LIGNE", "Mode")].set_writable()
 
     # 3) Un objet "Simulation" pour déclencher des pannes depuis l'extérieur
     simulation = await server.nodes.objects.add_object(idx, "Simulation")
@@ -54,7 +56,7 @@ async def main():
     print(f"{config['usine']} démarrée : {len(config['equipements'])} équipements")
     print("Adresse : opc.tcp://localhost:4840/laiterie/")
 
-    pannes_avant = set()
+    pannes_avant, mode_avant = set(), "production"
     async with server:
         while True:
             # 4) Lire les pannes demandées et les consignes actuelles
@@ -65,10 +67,17 @@ async def main():
             for vanne in ("V10", "V11", "V12"):
                 usine.etat[(vanne, "Consigne")] = await noeuds[(vanne, "Consigne")].read_value()
 
+            mode = await noeuds[("LIGNE", "Mode")].read_value()
+            if mode not in MODES_LIGNE:
+                mode = mode_avant
+            if mode != mode_avant:
+                print(f"Mode de la ligne : {mode}")
+                mode_avant = mode
+
             # 5) Faire avancer la physique d'une seconde, puis publier les mesures
-            usine.pas(pannes)
+            usine.pas(pannes, mode)
             for cle, valeur in usine.mesures().items():
-                if cle[1] != "Consigne":   # les consignes sont écrites par les clients, pas par le simulateur
+                if cle[1] != "Consigne" and cle != ("LIGNE", "Mode"):   # les consignes sont écrites par les clients, pas par le simulateur
                     await noeuds[cle].write_value(valeur)
 
             await asyncio.sleep(1)
