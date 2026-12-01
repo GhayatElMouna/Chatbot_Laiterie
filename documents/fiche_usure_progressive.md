@@ -1,6 +1,6 @@
 # Fiche de dépannage : usure progressive détectée par le modèle statistique
 
-Équipements concernés : P01 (pompe lait cru) et, à terme, les autres pompes.
+Équipements concernés : P01 (pompe lait cru) et P02 (pompe lait pasteurisé).
 
 ## Symptôme
 Le modèle statistique lève une ALERTE « comportement inhabituel » sur la pompe : la vibration,

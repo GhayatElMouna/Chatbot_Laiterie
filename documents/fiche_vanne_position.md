@@ -1,6 +1,7 @@
 # Fiche de dépannage : vanne qui ne confirme pas sa position
 
-Équipements concernés : V10, V11, V12 (vannes pneumatiques à simple effet, retour par ressort).
+Équipements concernés : V10, V11, V12 et V20 (vannes pneumatiques à simple effet, retour par ressort).
+Pour V20, le blocage est détecté quand une manœuvre n'atteint pas sa position en 20 s.
 
 ## Symptôme
 La position réelle de la vanne est différente de la consigne envoyée par l'automate.
