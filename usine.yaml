@@ -7,7 +7,7 @@ equipements:
   PAST01:
     description: Pasteurisateur HTST
     capteurs:
-      TT_sortie:    {unite: "°C",  valeur: 72.8,  bruit: 0.2,  min: 72.0,  max: 74.0}
+      TT_sortie:    {unite: "°C",  valeur: 72.8,  bruit: 0.15,  min: 72.0,  max: 74.0}
       Debit:        {unite: "L/h", valeur: 12000, bruit: 150,  min: 10000, max: 14000}
       FDV_position: {valeur: "forward"}
       # Échangeur à plaques (section de chauffage) et régénération

@@ -20,6 +20,12 @@ VIBRATION_ZONE_D = 4.5             # mm/s, ISO 10816-3 : risque de dommage
 TEMP_CUVE_MAX = 6.0                # °C, lait cru stocké à l'usine
 TEMP_SOUDE_MIN = 70.0              # °C, phase soude du CIP
 DELAI_CHAUFFE_SOUDE = 15           # s, temps laissé au CIP pour atteindre sa température
+SURPRESSION_MIN = 6.9              # kPa (1 psi), régénération : lait pasteurisé > lait cru (FDA PMO)
+TEMPS_MANOEUVRE_MAX = 20           # s, au-delà la vanne n'a pas atteint sa position
+DUREE_TRANSITION = 120             # s après un démarrage ou un changement de mode
+
+# Équipements de la ligne de production : leurs plages normales ne valent qu'en production stable
+EQUIPEMENTS_LIGNE = {"PAST01", "P01", "P02", "V20"}
 
 # Capteurs déjà traités par une règle spécifique (pas de règle "plage normale" en double)
 CAPTEURS_SPECIFIQUES = {"TT_sortie", "Vibration", "Temperature"}
@@ -37,6 +43,8 @@ def evaluer(config, mesures, secondes_dans_phase_cip=0):
     """
     alarmes = []
     m = mesures
+    mode = m.get(("LIGNE", "Mode"), "production")
+    production_stable = mode == "production" and (m.get(("LIGNE", "Duree_mode")) or 0) > DUREE_TRANSITION
 
     # --- Règle 1 : vannes (position réelle = position demandée) ---
     for equip in config["equipements"]:
@@ -49,14 +57,14 @@ def evaluer(config, mesures, secondes_dans_phase_cip=0):
                     f"position réelle '{position}'. Vérifier l'actionneur, l'air comprimé "
                     f"et le capteur de position."))
 
-    # --- Règle 2 : pasteurisateur ---
+    # --- Règle 2 : pasteurisateur (en production stable : au démarrage, la dérivation est normale) ---
     temp = m.get(("PAST01", "TT_sortie"))
-    if temp is not None and temp < TEMP_PASTEURISATION_MIN:
+    if production_stable and temp is not None and temp < TEMP_PASTEURISATION_MIN:
         alarmes.append(_alarme(
             "PAST01", "ANOMALIE",
             f"Température de sortie {temp} °C, sous le minimum de pasteurisation "
             f"({TEMP_PASTEURISATION_MIN} °C). Le lait n'est pas pasteurisé correctement."))
-    if m.get(("PAST01", "FDV_position")) == "divert":
+    if production_stable and m.get(("PAST01", "FDV_position")) == "divert":
         alarmes.append(_alarme(
             "PAST01", "ANOMALIE",
             "La vanne de dérivation (FDV) est en position 'divert' : le lait est renvoyé "
@@ -96,8 +104,31 @@ def evaluer(config, mesures, secondes_dans_phase_cip=0):
             f"Phase soude à {m[('CIP01', 'Temperature')]} °C, sous {TEMP_SOUDE_MIN} °C : "
             f"le nettoyage n'est pas efficace. Vérifier le chauffage du CIP."))
 
-    # --- Règle 6 : toute autre valeur hors de sa plage normale (usine.yaml) ---
+    # --- Règle 6 : régénération, le lait pasteurisé doit rester en surpression sur le lait cru ---
+    dp = m.get(("PAST01", "dP_regeneration"))
+    if production_stable and dp is not None and dp < SURPRESSION_MIN:
+        alarmes.append(_alarme(
+            "PAST01", "ANOMALIE",
+            f"Surpression de régénération {dp} kPa, sous le minimum de {SURPRESSION_MIN} kPa : le lait "
+            f"pasteurisé n'est plus à plus haute pression que le lait cru. En cas de fuite à travers une "
+            f"plaque, du lait cru pourrait contaminer le lait pasteurisé."))
+
+    # --- Règle 7 : vanne V20, une manœuvre qui n'atteint pas sa position (vanne bloquée) ---
+    if mode in ("production", "cip"):
+        for capteur, sens in (("Temps_ouverture", "ouverture"), ("Temps_fermeture", "fermeture")):
+            t = m.get(("V20", capteur))
+            if t is not None and t >= TEMPS_MANOEUVRE_MAX:
+                alarmes.append(_alarme(
+                    "V20", "ANOMALIE",
+                    f"La vanne V20 n'a pas atteint sa position lors de la dernière {sens} (plus de "
+                    f"{TEMPS_MANOEUVRE_MAX} s) : position {m.get(('V20', 'Position'))} %, commande "
+                    f"{m.get(('V20', 'Commande'))} %. La vanne ne suit plus sa commande."))
+
+    # --- Règle 8 : toute autre valeur hors de sa plage normale (usine.yaml) ---
+    #     En nettoyage CIP, à l'arrêt ou pendant une transition, la ligne n'est pas à son point de production.
     for equip, infos in config["equipements"].items():
+        if equip in EQUIPEMENTS_LIGNE and not production_stable:
+            continue
         for capteur, reglage in infos["capteurs"].items():
             if capteur in CAPTEURS_SPECIFIQUES or "min" not in reglage:
                 continue
