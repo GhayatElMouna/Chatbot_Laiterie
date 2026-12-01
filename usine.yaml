@@ -65,6 +65,11 @@ equipements:
       Commande: {unite: "%",   valeur: 0.0}
       Position: {unite: "%",   valeur: 0.0, bruit: 0.5}
       Debit:    {unite: "L/h", valeur: 0.0, bruit: 40}
+      # Mesurés par la tête de commande à chaque manœuvre
+      Temps_ouverture: {unite: "s",   valeur: 1.45}
+      Temps_fermeture: {unite: "s",   valeur: 1.45}
+      Debit_ouvert:    {unite: "L/h", valeur: 6000.0}
+      Debit_ferme:     {unite: "L/h", valeur: 16.0}
 
   T01:
     description: Cuve lait cru

@@ -123,6 +123,7 @@ class Usine:
         self.m_chaud = 4.5                 # débit d'eau chaude (kg/s)
         self.pos_v20 = 0.0                 # position de V20 (%)
         self.alea_v20 = 1.0
+        self.manoeuvre_v20 = []            # mesures de la manœuvre en cours (position, débit)
 
     def _approcher(self, cle, cible, vitesse):
         """La valeur se rapproche de sa cible petit à petit (comme une vraie température)."""
@@ -172,11 +173,12 @@ class Usine:
             self._approcher(("P01", "Courant"), (i1 * (0.7 + 0.3 * charge) + 1.0 * usure) if i1 else 0.0, 0.3)
             debit_cible = max(debit_ligne - 900 * usure, 0.0)
 
-        # --- Pompe P02 (lait pasteurisé vers les cuves) ---
+        # --- Pompe P02 (lait pasteurisé vers les cuves) : sa charge suit le débit réel de la ligne ---
         v2, i2 = r["p02"]
         e[("P02", "Etat")] = "marche" if v2 else "arret"
-        self._approcher(("P02", "Vibration"), v2 * (0.85 + 0.15 * charge) if v2 else 0.0, 0.2)
-        self._approcher(("P02", "Courant"), i2 * (0.7 + 0.3 * charge) if i2 else 0.0, 0.3)
+        charge2 = debit_cible / r["debit"] if r["debit"] else 0.0
+        self._approcher(("P02", "Vibration"), v2 * (0.85 + 0.15 * charge2) if v2 else 0.0, 0.2)
+        self._approcher(("P02", "Courant"), i2 * (0.7 + 0.3 * charge2) if i2 else 0.0, 0.3)
         self._approcher(("P02", "Debit"), debit_cible, 0.2)
 
         # --- Pasteurisateur PAST01 : échangeur à plaques régulé ---
@@ -214,6 +216,7 @@ class Usine:
         # --- Vanne V20 (routage vers T02) : manœuvre régulière, position en % ---
         commande = 100.0 if (self.mode != "arret" and (self.t % CYCLE_V20) < CYCLE_V20 // 2) else 0.0
         if commande != e[("V20", "Commande")]:
+            self._bilan_manoeuvre_v20(e[("V20", "Commande")])
             self.alea_v20 = self.alea.gauss(1.0, 0.08)          # chaque manœuvre est un peu différente
         e[("V20", "Commande")] = commande
         vitesse = (8.0 if "vanne_lente_V20" in pannes else 40.0) * self.alea_v20   # % de course par seconde
@@ -222,6 +225,8 @@ class Usine:
         e[("V20", "Position")] = self.pos_v20
         fuite = 0.03 * 6000 if ("fuite_siege_V20" in pannes and self.pos_v20 < 1) else 0.0
         e[("V20", "Debit")] = (6000 * self.pos_v20 / 100 if self.mode != "arret" else 0.0) + fuite
+        self.manoeuvre_v20.append((self.pos_v20 + self.alea.gauss(0, 0.5),
+                                   max(e[("V20", "Debit")] + self.alea.gauss(0, 40), 0.0)))
 
         # --- Cuves ---
         temp_t01 = 12.0 if "cuve_chaude_T01" in pannes else 4.0
@@ -245,6 +250,32 @@ class Usine:
             e[("P03", "Etat")] = "marche"
             self._approcher(("P03", "Vibration"), 1.6, 0.3)
             self._approcher(("P03", "Courant"), 9.0, 0.3)
+
+    def _bilan_manoeuvre_v20(self, ancienne_commande):
+        """
+        Comme une tête de commande de vanne intelligente : à la fin de chaque demi-cycle,
+        elle publie le temps de manœuvre (passage à 90 % ou 10 % de course, interpolé)
+        et le débit moyen une fois la vanne stabilisée (ouverte, ou fermée = fuite de siège).
+        """
+        mesures, self.manoeuvre_v20 = self.manoeuvre_v20, []
+        if len(mesures) < CYCLE_V20 // 2:
+            return
+        positions = [p for p, _ in mesures]
+        stabilise = sum(d for _, d in mesures[10:]) / len(mesures[10:])
+        ouverture = ancienne_commande > 50
+        seuil = 90 if ouverture else 10
+        temps = 20.0                                   # jamais atteint : vanne bloquée
+        for i, p in enumerate(positions):
+            if (p >= seuil) if ouverture else (p <= seuil):
+                if i == 0:
+                    temps = 0.0
+                else:
+                    temps = i - 1 + (seuil - positions[i - 1]) / (p - positions[i - 1])
+                break
+        if ouverture:
+            self.etat[("V20", "Temps_ouverture")], self.etat[("V20", "Debit_ouvert")] = temps, stabilise
+        else:
+            self.etat[("V20", "Temps_fermeture")], self.etat[("V20", "Debit_ferme")] = temps, stabilise
 
     def mesures(self):
         """Ce que les capteurs affichent : l'état réel + un petit bruit de mesure."""

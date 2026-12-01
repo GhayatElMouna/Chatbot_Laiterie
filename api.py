@@ -16,7 +16,7 @@ from asyncua import Client
 from fastapi import FastAPI, HTTPException
 
 import historien
-from detecteur_ml import DetecteurP01
+from detecteur_ml import SurveillanceEquipements
 from regles import evaluer, statut_equipement
 
 URL_OPCUA = "opc.tcp://localhost:4840/laiterie/"
@@ -26,16 +26,28 @@ DONNEES_TROP_VIEILLES = 5   # secondes
 with open(FICHIER_USINE, encoding="utf-8") as f:
     CONFIG = yaml.safe_load(f)
 
-# Détecteur statistique : apprend le fonctionnement normal de P01 au démarrage (< 1 s)
-detecteur = DetecteurP01(CONFIG)
+# Modèle statistique : apprend au démarrage le fonctionnement normal de chaque équipement,
+# dans chaque mode (production, CIP), à partir de journées simulées (quelques secondes)
+detecteur = SurveillanceEquipements(CONFIG)
+
+# Équipements liés : une panne de l'un change aussi les mesures de l'autre
+LIES = {"P01": ["PAST01"], "PAST01": ["P01"], "P02": ["P01", "PAST01"], "V20": []}
 
 
 def toutes_les_alarmes():
-    """Alarmes des règles + alarme du modèle statistique (si les règles ne voient rien sur P01)."""
+    """
+    Alarmes des règles + alertes du modèle statistique.
+    Une alerte du modèle est masquée si une règle signale déjà cet équipement ou un équipement lié
+    (la règle suffit), ou si le modèle signale déjà l'équipement lié en amont (effet en cascade).
+    """
     alarmes = evaluer(CONFIG, cache["mesures"], time.time() - cache["debut_phase_cip"])
-    alarme_ml = detecteur.alarme()
-    if alarme_ml and not any(a["equipement"] in ("P01", "PAST01") for a in alarmes):
+    signales = {a["equipement"] for a in alarmes}
+    for alarme_ml in detecteur.alarmes():
+        equip = alarme_ml["equipement"]
+        if equip in signales or any(lie in signales for lie in LIES.get(equip, [])):
+            continue
         alarmes.append(alarme_ml)
+        signales.add(equip)
     return alarmes
 
 # Dernières données lues sur l'usine (mises à jour en arrière-plan)
@@ -59,7 +71,7 @@ async def enregistrer_historique():
         alarmes = toutes_les_alarmes()
         statuts = {nom: statut_equipement(nom, alarmes) for nom in CONFIG["equipements"]}
         await asyncio.to_thread(historien.ecrire, CONFIG, cache["mesures"], alarmes, statuts,
-                                detecteur.etat)
+                                detecteur.etat["P01"])
         cache["historien"] = "ok"
     except Exception as e:
         cache["historien"] = f"InfluxDB indisponible ({type(e).__name__}). Lancer 'docker compose up -d'."
@@ -179,10 +191,10 @@ def liste_alarmes():
 
 @app.get("/ml")
 def etat_modele_statistique():
-    """Score du détecteur statistique de P01 : score actuel, seuil appris, écarts par variable."""
+    """Modèle statistique : pour chaque équipement, mode, score, seuil appris et variables responsables."""
     donnees_fraiches()
-    return {"methode": "T² de Hotelling sur vibration et courant de P01 et débit du pasteurisateur",
-            **detecteur.etat}
+    return {"methode": "T² de Hotelling, une référence par équipement et par mode (production, CIP)",
+            "equipements": detecteur.etat}
 
 
 @app.get("/historique/{nom}/{capteur}")
