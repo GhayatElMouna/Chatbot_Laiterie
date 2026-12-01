@@ -27,24 +27,63 @@ if "historique" not in st.session_state:
     st.session_state.affichage = []                                            # pour l'écran
 
 
+# --- État de l'usine et alarmes, mis à jour automatiquement toutes les 5 s ---
+def lire_etat():
+    """Renvoie (état de l'usine, message d'erreur)."""
+    try:
+        reponse = httpx.get(f"{URL_API}/etat", timeout=3)
+        if reponse.status_code == 200:
+            return reponse.json(), None
+        return None, reponse.json().get("detail", "Usine injoignable.")
+    except httpx.HTTPError:
+        return None, "API injoignable. Lancer : uvicorn api:app"
+
+
+def premiere_phrase(message):
+    return message.split(". ")[0].rstrip(".") + "."
+
+
+@st.fragment(run_every="5s")
+def etat_en_direct():
+    etat, erreur = lire_etat()
+    if erreur:
+        st.error(erreur)
+        return
+    st.caption(f"Données de {etat['horodatage']} · mise à jour toutes les 5 s")
+    col1, col2 = st.columns(2)
+    col1.metric("Anomalies", etat["nb_anomalies"])
+    col2.metric("Alertes", etat["nb_alertes"])
+    for nom, statut in etat["statuts"].items():
+        st.write(f"{COULEURS[statut]} **{nom}** : {statut}")
+
+
+@st.fragment(run_every="5s")
+def bandeau_alarmes():
+    """Bandeau en haut de la page + notification (toast) pour chaque nouvelle alarme."""
+    etat, _ = lire_etat()
+    if not etat:
+        return
+    vues = st.session_state.setdefault("alarmes_notifiees", set())
+    actuelles = set()
+    for alarme in sorted(etat["alarmes"], key=lambda a: a["niveau"] != "ANOMALIE"):
+        cle = (alarme["equipement"], alarme["niveau"])
+        actuelles.add(cle)
+        origine = " · modèle statistique" if alarme.get("origine") == "modele_statistique" else ""
+        texte = f"**{alarme['equipement']}** — {premiere_phrase(alarme['message'])}{origine}"
+        if alarme["niveau"] == "ANOMALIE":
+            st.error(texte, icon="🔴")
+        else:
+            st.warning(texte, icon="🟠")
+        if cle not in vues:
+            st.toast(f"{alarme['niveau']} sur {alarme['equipement']}",
+                     icon="🔴" if alarme["niveau"] == "ANOMALIE" else "🟠")
+    st.session_state.alarmes_notifiees = actuelles
+
+
 # --- Barre latérale : état de l'usine en direct ---
 with st.sidebar:
     st.header("État de l'usine")
-    try:
-        etat = httpx.get(f"{URL_API}/etat", timeout=3)
-        if etat.status_code == 200:
-            etat = etat.json()
-            st.caption(f"Données de {etat['horodatage']}")
-            col1, col2 = st.columns(2)
-            col1.metric("Anomalies", etat["nb_anomalies"])
-            col2.metric("Alertes", etat["nb_alertes"])
-            for nom, statut in etat["statuts"].items():
-                st.write(f"{COULEURS[statut]} **{nom}** : {statut}")
-        else:
-            st.error(etat.json().get("detail", "Usine injoignable."))
-    except httpx.HTTPError:
-        st.error("API injoignable. Lancer : uvicorn api:app")
-    st.button("🔄 Rafraîchir")
+    etat_en_direct()
 
     st.divider()
     if st.button("🗑️ Nouvelle conversation"):
@@ -56,6 +95,7 @@ with st.sidebar:
 # --- Zone principale : le chat ---
 st.title("🥛 Assistant de supervision")
 st.caption("Laiterie virtuelle · modèle local qwen3:8b · répond uniquement sur l'état de l'usine")
+bandeau_alarmes()
 
 for msg in st.session_state.affichage:
     with st.chat_message(msg["role"]):

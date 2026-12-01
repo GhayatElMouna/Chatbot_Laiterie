@@ -106,6 +106,9 @@ Etape "Interface web du chatbot"
 Lancer-Fenetre "CHAT" "-m streamlit run app.py --server.headless true"
 Attendre-Port 8501 "Interface web" | Out-Null
 
+Etape "Notifications Windows"
+Lancer-Fenetre "NOTIFICATIONS" "notifications.py"
+
 # --- 4. Ouverture des pages ---
 Start-Process "http://localhost:8501"
 Start-Process "http://localhost:3000"
